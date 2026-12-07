@@ -142,7 +142,7 @@ blueprint:
             number: {min: 10, max: 25, step: 0.5, unit_of_measurement: "°C", mode: slider}
         rh_normal:
           name: Mål-fugt – normal pris
-          default: 62
+          default: 60
           selector:
             number: {min: 40, max: 80, step: 1, unit_of_measurement: "%", mode: slider}
         rh_normal_helper:
@@ -167,12 +167,27 @@ blueprint:
                 - domain: input_number
         rh_dyr:
           name: Mål-fugt – dyr strøm
-          description: Kortvarigt lidt højere fugt er ufarligt. Hold den under ca. 70 %.
-          default: 68
+          description: Kortvarigt lidt højere fugt er ufarligt. Kan aldrig komme over maks. fugt.
+          default: 65
           selector:
             number: {min: 40, max: 80, step: 1, unit_of_measurement: "%", mode: slider}
         rh_dyr_helper:
           name: Mål-fugt dyr – hjælper (valgfri)
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: input_number
+        rh_max:
+          name: Maks. fugt
+          description: >
+            Hård grænse. Ingen af mål-fugterne kan komme over den, og gulvvarmen holder
+            altid mindst den temperatur, der giver denne fugt – også hvis varmepumpen svigter.
+          default: 65
+          selector:
+            number: {min: 50, max: 80, step: 1, unit_of_measurement: "%", mode: slider}
+        rh_max_helper:
+          name: Maks. fugt – hjælper (valgfri)
           default: ""
           selector:
             entity:
@@ -223,8 +238,11 @@ blueprint:
       input:
         gulv_offset:
           name: Gulvvarme under varmepumpe
-          description: Gulvvarmen står så meget lavere end varmepumpen, så den kun er backup.
-          default: 2
+          description: >
+            Gulvvarmen står mindst så meget lavere end varmepumpens setpunkt, så varmepumpen
+            (den billigste varme) altid kommer først. Gulvvarmen går dog aldrig under den
+            temperatur, der holder maks. fugt.
+          default: 0.5
           selector:
             number: {min: 0, max: 6, step: 0.5, unit_of_measurement: "°C", mode: slider}
         gulv_lagring:
@@ -336,7 +354,7 @@ blueprint:
         alarm_rh:
           name: Alarm ved fugt over
           description: Giver besked hvis fugten har været over dette i 3 timer.
-          default: 75
+          default: 70
           selector:
             number: {min: 60, max: 95, step: 1, unit_of_measurement: "%", mode: slider}
 
@@ -444,6 +462,8 @@ variables:
   rh_billig_h: !input rh_billig_helper
   rh_dyr_v: !input rh_dyr
   rh_dyr_h: !input rh_dyr_helper
+  rh_max_v: !input rh_max
+  rh_max_h: !input rh_max_helper
   dug_margin_v: !input dug_margin
   dug_margin_h: !input dug_margin_helper
   komfort_v: !input komfort
@@ -470,6 +490,7 @@ variables:
   rh_normal: "{{ states(rh_normal_h) | float(rh_normal_v) if rh_normal_h else rh_normal_v }}"
   rh_billig: "{{ states(rh_billig_h) | float(rh_billig_v) if rh_billig_h else rh_billig_v }}"
   rh_dyr: "{{ states(rh_dyr_h) | float(rh_dyr_v) if rh_dyr_h else rh_dyr_v }}"
+  rh_max: "{{ states(rh_max_h) | float(rh_max_v) if rh_max_h else rh_max_v }}"
   dug_margin: "{{ states(dug_margin_h) | float(dug_margin_v) if dug_margin_h else dug_margin_v }}"
   komfort: "{{ states(komfort_h) | float(komfort_v) if komfort_h else komfort_v }}"
 
@@ -568,8 +589,8 @@ actions:
             {%- endif -%}
             {{ ns.k }}
           rh_maal: >-
-            {{ rh_billig if prisklasse in ['billig', 'overskud']
-               else (rh_dyr if prisklasse == 'dyr' else rh_normal) }}
+            {{ [rh_billig if prisklasse in ['billig', 'overskud']
+                else (rh_dyr if prisklasse == 'dyr' else rh_normal), rh_max] | min }}
           front_krav: "{{ (ude_dug_max + front_margin) if ude_dug_max is not none else -50 }}"
 
           # Laveste temperatur der holder fugten under mål
@@ -580,6 +601,16 @@ actions:
               {%- set t_maal = 243.12 * g / (17.62 - g) -%}
               {%- set sp = [t_maal, dug + dug_margin, front_krav, min_temp] | max -%}
               {{ (([sp, max_temp] | min) * 2) | round(0, 'ceil') / 2 }}
+            {%- endif -%}
+
+          # Laveste temperatur der holder fugten under maks. fugt – gulvvarmens backup-niveau
+          sikker_sp: >-
+            {%- if not sensor_ok -%}{{ fallback }}
+            {%- else -%}
+              {%- set g = log(rh / rh_max) + 17.62 * t / (243.12 + t) -%}
+              {%- set t_max = 243.12 * g / (17.62 - g) -%}
+              {%- set sp = [t_max, dug + dug_margin, front_krav, min_temp] | max -%}
+              {{ [sp, max_temp] | min }}
             {%- endif -%}
 
           arbejde: "{{ arb_timer != '' and is_state(arb_timer, 'active') }}"
@@ -636,7 +667,8 @@ actions:
             {%- elif hp_tilstand in ['heat', 'standby'] or doer_aaben -%}
               {%- set lagr = (gulv_lagring and prisklasse == 'billig')
                              or (gulv_overskud and prisklasse == 'overskud') -%}
-              {%- set sp = basis_sp if lagr else basis_sp - gulv_offset -%}
+              {#- Backup: under varmepumpen, men aldrig under det der holder maks. fugt -#}
+              {%- set sp = basis_sp if lagr else [basis_sp - gulv_offset, sikker_sp] | max -%}
             {%- else -%}
               {%- set sp = basis_sp -%}
             {%- endif -%}
