@@ -1,0 +1,601 @@
+blueprint:
+  name: Værksted – fugtstyring med elpris
+  description: >
+    Holder værkstedet så koldt som muligt, uden at luftfugtigheden bliver for høj.
+
+
+    **Samspil:** Varmepumpen er hovedvarme (ca. 3x billigere pr. kWh varme end
+    el-gulvvarme). Gulvvarmen er grundvarme/backup og står lidt lavere, så den kun
+    tager over hvis varmepumpen ikke kan følge med, er slukket, eller hvis
+    det nødvendige setpunkt er under varmepumpens laveste setpunkt.
+
+
+    **Elpris (Energi Data Service):** Prisen nu sammenlignes med de kommende timer.
+    Er den blandt de billigste, sænkes mål-fugten (der lagres tør varme). Er den
+    blandt de dyreste, tillades lidt mere fugt kortvarigt.
+
+
+    **Vejrudsigt:** Kommer der mild, fugtig luft, forvarmes værkstedet i god tid,
+    så værktøjet ikke "sveder".
+
+
+    **Arbejdstilstand:** Start en timer (fx fra en knap på dashboardet), så varmes
+    op til komforttemperatur, og bagefter går den selv tilbage.
+
+
+    Indstillinger kan være faste værdier eller hentes fra en hjælper (input_number).
+    Er der valgt en hjælper, bruges den.
+  domain: automation
+  source_url: https://github.com/EverlastEquip/Home-Assistant-Blueprints/blob/main/blueprints/automation/vaerksted_fugtstyring_elpris.yaml
+  homeassistant:
+    min_version: 2025.4.0
+  input:
+    enheder:
+      name: Sensorer og enheder
+      icon: mdi:home-thermometer
+      input:
+        temp_sensor:
+          name: Temperatursensor i værkstedet
+          description: Helst placeret ved den koldeste ydervæg/gulv – ikke ved varmekilden.
+          selector:
+            entity:
+              filter:
+                - domain: sensor
+                  device_class: temperature
+        rh_sensor:
+          name: Fugtsensor i værkstedet
+          selector:
+            entity:
+              filter:
+                - domain: sensor
+                  device_class: humidity
+        gulvvarme:
+          name: Gulvvarme
+          selector:
+            entity:
+              filter:
+                - domain: climate
+        varmepumpe:
+          name: Luft/luft varmepumpe
+          selector:
+            entity:
+              filter:
+                - domain: climate
+        pris_sensor:
+          name: Elpris (Energi Data Service)
+          description: Sensoren skal have attributterne today og tomorrow.
+          selector:
+            entity:
+              filter:
+                - domain: sensor
+        vejr:
+          name: Vejr (valgfri)
+          description: Bruges til at forvarme før mild, fugtig luft. Tom = slået fra.
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: weather
+        doer:
+          name: Dørsensor (valgfri)
+          description: Varmepumpen pauser når døren står åben. Tom = slået fra.
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: binary_sensor
+        arbejde_timer:
+          name: Timer til arbejdstilstand (valgfri)
+          description: >
+            En timer-hjælper. Når den kører, varmes der op til komforttemperatur.
+            Opret den under Indstillinger → Enheder og tjenester → Hjælpere → Timer.
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: timer
+        notify_action:
+          name: Notifikation (valgfri)
+          description: >
+            Fx notify.mobile_app_din_telefon. Tom = ingen alarmer.
+          default: ""
+          selector:
+            text: {}
+
+    fugt:
+      name: Fugt og temperatur
+      icon: mdi:water-percent
+      input:
+        min_temp:
+          name: Min. temperatur
+          description: Laveste temperatur uanset fugt (frostsikring, maling, lim).
+          default: 6
+          selector:
+            number: {min: 0, max: 15, step: 0.5, unit_of_measurement: "°C", mode: slider}
+        min_temp_helper:
+          name: Min. temperatur – hjælper (valgfri)
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: input_number
+        max_temp:
+          name: Max. temperatur fra fugtstyringen
+          description: Fugtstyringen går aldrig højere end dette (arbejdstilstand er undtaget).
+          default: 18
+          selector:
+            number: {min: 10, max: 25, step: 0.5, unit_of_measurement: "°C", mode: slider}
+        rh_normal:
+          name: Mål-fugt – normal pris
+          default: 62
+          selector:
+            number: {min: 40, max: 80, step: 1, unit_of_measurement: "%", mode: slider}
+        rh_normal_helper:
+          name: Mål-fugt normal – hjælper (valgfri)
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: input_number
+        rh_billig:
+          name: Mål-fugt – billig strøm
+          description: Lavere = der lagres mere varme i billige perioder.
+          default: 55
+          selector:
+            number: {min: 40, max: 80, step: 1, unit_of_measurement: "%", mode: slider}
+        rh_billig_helper:
+          name: Mål-fugt billig – hjælper (valgfri)
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: input_number
+        rh_dyr:
+          name: Mål-fugt – dyr strøm
+          description: Kortvarigt lidt højere fugt er ufarligt. Hold den under ca. 70 %.
+          default: 68
+          selector:
+            number: {min: 40, max: 80, step: 1, unit_of_measurement: "%", mode: slider}
+        rh_dyr_helper:
+          name: Mål-fugt dyr – hjælper (valgfri)
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: input_number
+        dug_margin:
+          name: Afstand til dugpunkt
+          description: Lufttemperaturen holdes altid mindst så meget over dugpunktet.
+          default: 3
+          selector:
+            number: {min: 1, max: 6, step: 0.5, unit_of_measurement: "°C", mode: slider}
+        dug_margin_helper:
+          name: Afstand til dugpunkt – hjælper (valgfri)
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: input_number
+        fallback:
+          name: Nødsetpunkt
+          description: Bruges hvis temperatur- eller fugtsensoren er utilgængelig.
+          default: 12
+          selector:
+            number: {min: 5, max: 20, step: 0.5, unit_of_measurement: "°C", mode: slider}
+
+    pris:
+      name: Elpris
+      icon: mdi:cash-clock
+      collapsed: true
+      input:
+        fremsyn_timer:
+          name: Fremsyn
+          description: Hvor mange timer frem prisen nu sammenlignes med.
+          default: 12
+          selector:
+            number: {min: 3, max: 24, step: 1, unit_of_measurement: "timer", mode: slider}
+        min_spread:
+          name: Min. prisforskel
+          description: Er forskellen mellem billigste og dyreste pris i perioden mindre end dette, flyttes der ikke varme.
+          default: 0.3
+          selector:
+            number: {min: 0, max: 3, step: 0.05, unit_of_measurement: "kr/kWh", mode: box}
+
+    samspil:
+      name: Samspil gulvvarme og varmepumpe
+      icon: mdi:heat-pump
+      collapsed: true
+      input:
+        gulv_offset:
+          name: Gulvvarme under varmepumpe
+          description: Gulvvarmen står så meget lavere end varmepumpen, så den kun er backup.
+          default: 2
+          selector:
+            number: {min: 0, max: 6, step: 0.5, unit_of_measurement: "°C", mode: slider}
+        gulv_lagring:
+          name: Gulvvarme lagrer varme i billige perioder
+          description: >
+            Gulvvarmen hæves til fuldt setpunkt når strømmen er billig, så betonen lagrer varme.
+            Kun en fordel hvis prisforskellen er stor – varmepumpen er normalt billigere.
+          default: false
+          selector:
+            boolean: {}
+        hp_overvarme:
+          name: Varmepumpen må overvarme med
+          description: >
+            Mange varmepumper kan ikke gå under 16 °C (nogle har en 8/10 °C-funktion).
+            Er det nødvendige setpunkt højst så meget under varmepumpens laveste setpunkt,
+            kører varmepumpen alligevel – det er typisk stadig billigere end gulvvarme.
+            Ellers klarer gulvvarmen det alene.
+          default: 4
+          selector:
+            number: {min: 0, max: 10, step: 0.5, unit_of_measurement: "°C", mode: slider}
+        hp_tillaeg:
+          name: Varmepumpe-tillæg
+          description: >
+            Varmepumpens egen føler sidder højt og måler ofte for varmt. Er værkstedet
+            koldere end varmepumpens setpunkt, kan du lægge lidt til her.
+          default: 0
+          selector:
+            number: {min: 0, max: 4, step: 0.5, unit_of_measurement: "°C", mode: slider}
+        sommer_affugt:
+          name: Affugt med varmepumpen om sommeren
+          description: Bruger varmepumpens affugtnings-tilstand (dry) når det er varmt og fugtigt.
+          default: true
+          selector:
+            boolean: {}
+
+    arbejde:
+      name: Arbejdstilstand
+      icon: mdi:hammer-wrench
+      collapsed: true
+      input:
+        komfort:
+          name: Komforttemperatur
+          default: 18
+          selector:
+            number: {min: 10, max: 25, step: 0.5, unit_of_measurement: "°C", mode: slider}
+        komfort_helper:
+          name: Komforttemperatur – hjælper (valgfri)
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: input_number
+
+    vejr_doer:
+      name: Vejr og dør
+      icon: mdi:weather-fog
+      collapsed: true
+      input:
+        front_timer:
+          name: Forvarsel
+          description: Hvor mange timer frem vejrudsigten undersøges for fugtig luft.
+          default: 12
+          selector:
+            number: {min: 3, max: 24, step: 1, unit_of_measurement: "timer", mode: slider}
+        front_margin:
+          name: Margin over udeluftens dugpunkt
+          default: 1
+          selector:
+            number: {min: 0, max: 4, step: 0.5, unit_of_measurement: "°C", mode: slider}
+        doer_minutter:
+          name: Dør åben før varmepumpen pauser
+          default: 3
+          selector:
+            number: {min: 1, max: 30, step: 1, unit_of_measurement: "min", mode: slider}
+
+    alarmer:
+      name: Alarmer
+      icon: mdi:bell-alert
+      collapsed: true
+      input:
+        alarm_rh:
+          name: Alarm ved fugt over
+          description: Giver besked hvis fugten har været over dette i 3 timer.
+          default: 75
+          selector:
+            number: {min: 60, max: 95, step: 1, unit_of_measurement: "%", mode: slider}
+
+mode: queued
+max: 5
+max_exceeded: silent
+
+trigger_variables:
+  tv_temp: !input temp_sensor
+  tv_rh: !input rh_sensor
+  tv_gulv: !input gulvvarme
+  tv_hp: !input varmepumpe
+  tv_doer: !input doer
+  tv_timer: !input arbejde_timer
+
+triggers:
+  # --- Regulering ---
+  - trigger: time_pattern
+    minutes: "/15"
+    id: styr
+  - trigger: homeassistant
+    event: start
+    id: styr
+  - trigger: template
+    value_template: "{{ tv_timer != '' and is_state(tv_timer, 'active') }}"
+    id: styr
+  - trigger: template
+    value_template: "{{ tv_timer != '' and not is_state(tv_timer, 'active') }}"
+    id: styr
+  - trigger: template
+    value_template: "{{ tv_doer != '' and is_state(tv_doer, 'on') }}"
+    for:
+      minutes: !input doer_minutter
+    id: styr
+  - trigger: template
+    value_template: "{{ tv_doer != '' and is_state(tv_doer, 'off') }}"
+    id: styr
+  # --- Alarmer ---
+  - trigger: numeric_state
+    entity_id: !input rh_sensor
+    above: !input alarm_rh
+    for:
+      hours: 3
+    id: alarm_fugt
+  - trigger: template
+    value_template: >-
+      {%- set t = states(tv_temp) | float(none) -%}
+      {%- set rh = states(tv_rh) | float(none) -%}
+      {%- if t is none or rh is none or rh <= 0 -%}false
+      {%- else -%}
+        {%- set g = log(rh / 100) + 17.62 * t / (243.12 + t) -%}
+        {{ t - 243.12 * g / (17.62 - g) < 1 }}
+      {%- endif -%}
+    for:
+      minutes: 30
+    id: alarm_dug
+  - trigger: state
+    entity_id:
+      - !input temp_sensor
+      - !input rh_sensor
+    to:
+      - unavailable
+      - unknown
+    for:
+      hours: 1
+    id: alarm_sensor
+  - trigger: template
+    value_template: >-
+      {%- set t = states(tv_temp) | float(none) -%}
+      {%- set sp_gulv = state_attr(tv_gulv, 'temperature') | float(0) -%}
+      {%- set sp_hp = state_attr(tv_hp, 'temperature') | float(0) if is_state(tv_hp, 'heat') else 0 -%}
+      {%- set sp = [sp_gulv, sp_hp] | max -%}
+      {{ t is not none and sp > 0 and t < sp - 3 }}
+    for:
+      hours: 2
+    id: alarm_varme
+
+variables:
+  temp_s: !input temp_sensor
+  rh_s: !input rh_sensor
+  gulv: !input gulvvarme
+  hp: !input varmepumpe
+  pris_s: !input pris_sensor
+  vejr: !input vejr
+  doer: !input doer
+  arb_timer: !input arbejde_timer
+  notify_action: !input notify_action
+
+  min_temp_v: !input min_temp
+  min_temp_h: !input min_temp_helper
+  rh_normal_v: !input rh_normal
+  rh_normal_h: !input rh_normal_helper
+  rh_billig_v: !input rh_billig
+  rh_billig_h: !input rh_billig_helper
+  rh_dyr_v: !input rh_dyr
+  rh_dyr_h: !input rh_dyr_helper
+  dug_margin_v: !input dug_margin
+  dug_margin_h: !input dug_margin_helper
+  komfort_v: !input komfort
+  komfort_h: !input komfort_helper
+
+  max_temp: !input max_temp
+  fallback: !input fallback
+  fremsyn_timer: !input fremsyn_timer
+  min_spread: !input min_spread
+  gulv_offset: !input gulv_offset
+  gulv_lagring: !input gulv_lagring
+  hp_tillaeg: !input hp_tillaeg
+  hp_overvarme: !input hp_overvarme
+  sommer_affugt: !input sommer_affugt
+  front_timer: !input front_timer
+  front_margin: !input front_margin
+  doer_min: !input doer_minutter
+  alarm_rh: !input alarm_rh
+
+  # Fast værdi eller hjælper – hjælperen vinder, hvis den er valgt og har en værdi
+  min_temp: "{{ states(min_temp_h) | float(min_temp_v) if min_temp_h else min_temp_v }}"
+  rh_normal: "{{ states(rh_normal_h) | float(rh_normal_v) if rh_normal_h else rh_normal_v }}"
+  rh_billig: "{{ states(rh_billig_h) | float(rh_billig_v) if rh_billig_h else rh_billig_v }}"
+  rh_dyr: "{{ states(rh_dyr_h) | float(rh_dyr_v) if rh_dyr_h else rh_dyr_v }}"
+  dug_margin: "{{ states(dug_margin_h) | float(dug_margin_v) if dug_margin_h else dug_margin_v }}"
+  komfort: "{{ states(komfort_h) | float(komfort_v) if komfort_h else komfort_v }}"
+
+actions:
+  - choose:
+      # ---------------- Alarmer ----------------
+      - conditions:
+          - condition: template
+            value_template: "{{ trigger.id is defined and trigger.id.startswith('alarm_') }}"
+        sequence:
+          - if:
+              - condition: template
+                value_template: "{{ notify_action != '' }}"
+            then:
+              - action: "{{ notify_action }}"
+                data:
+                  title: Værksted
+                  message: >-
+                    {%- set t = states(temp_s) -%}
+                    {%- set rh = states(rh_s) -%}
+                    {%- if trigger.id == 'alarm_fugt' -%}
+                    Luftfugtigheden har været over {{ alarm_rh }} % i 3 timer (nu {{ rh }} %, {{ t }} °C).
+                    {%- elif trigger.id == 'alarm_dug' -%}
+                    Under 1 °C fra dugpunktet – risiko for kondens på værktøj (nu {{ t }} °C, {{ rh }} %).
+                    {%- elif trigger.id == 'alarm_sensor' -%}
+                    {{ state_attr(trigger.entity_id, 'friendly_name') or trigger.entity_id }} har været utilgængelig i over 1 time. Styringen bruger nødsetpunktet.
+                    {%- else -%}
+                    Varmen kan ikke følge med: {{ t }} °C, mere end 3 °C under setpunktet i 2 timer.
+                    {%- endif -%}
+
+    # ---------------- Regulering ----------------
+    default:
+      # Vejrudsigt: højeste dugpunkt udenfor de næste timer
+      - variables:
+          ude_dug_max: null
+      - if:
+          - condition: template
+            value_template: "{{ vejr != '' }}"
+        then:
+          - action: weather.get_forecasts
+            target:
+              entity_id: "{{ vejr }}"
+            data:
+              type: hourly
+            response_variable: prognose
+            continue_on_error: true
+          - variables:
+              ude_dug_max: >-
+                {%- set liste = prognose[vejr].forecast if (prognose is defined and vejr in prognose) else [] -%}
+                {%- set ns = namespace(d=[]) -%}
+                {%- for f in liste[:front_timer | int] -%}
+                  {%- if f.dew_point is defined and f.dew_point is number -%}
+                    {%- set ns.d = ns.d + [f.dew_point] -%}
+                  {%- elif f.temperature is defined and f.temperature is number
+                        and f.humidity is defined and f.humidity is number and f.humidity > 0 -%}
+                    {%- set g = log(f.humidity / 100) + 17.62 * f.temperature / (243.12 + f.temperature) -%}
+                    {%- set ns.d = ns.d + [243.12 * g / (17.62 - g)] -%}
+                  {%- endif -%}
+                {%- endfor -%}
+                {{ (ns.d | max) | round(1) if ns.d else none }}
+
+      - variables:
+          t: "{{ states(temp_s) | float(none) }}"
+          rh: "{{ states(rh_s) | float(none) }}"
+          sensor_ok: "{{ t is not none and rh is not none and rh > 0 }}"
+          dug: >-
+            {%- if sensor_ok -%}
+              {%- set g = log(rh / 100) + 17.62 * t / (243.12 + t) -%}
+              {{ (243.12 * g / (17.62 - g)) | round(1) }}
+            {%- else -%}{{ none }}{%- endif -%}
+
+          # Elpris med fremsyn: er prisen nu billig/dyr i forhold til de kommende timer?
+          prisklasse: >-
+            {%- set ns = namespace(k='normal') -%}
+            {%- set idag = state_attr(pris_s, 'today') or [] -%}
+            {%- set imorgen = (state_attr(pris_s, 'tomorrow') or []) | select('number') | list -%}
+            {%- set nu = states(pris_s) | float(none) -%}
+            {%- set n = idag | count -%}
+            {%- if n > 0 and nu is not none -%}
+              {%- set idx = ((now().hour * 60 + now().minute) * n / 1440) | int -%}
+              {%- set skridt = (fremsyn_timer * n / 24) | int -%}
+              {%- set frem = ((idag[idx:] | select('number') | list) + imorgen)[:skridt] -%}
+              {%- if frem | count >= 4 and (frem | max) - (frem | min) >= min_spread -%}
+                {%- set lavere = frem | select('lt', nu) | list | count -%}
+                {%- set lige = frem | select('eq', nu) | list | count -%}
+                {%- set andel = (lavere + lige / 2) / (frem | count) -%}
+                {%- if andel <= 0.25 -%}{%- set ns.k = 'billig' -%}
+                {%- elif andel >= 0.75 -%}{%- set ns.k = 'dyr' -%}
+                {%- endif -%}
+              {%- endif -%}
+            {%- endif -%}
+            {{ ns.k }}
+          rh_maal: >-
+            {{ rh_billig if prisklasse == 'billig' else (rh_dyr if prisklasse == 'dyr' else rh_normal) }}
+          front_krav: "{{ (ude_dug_max + front_margin) if ude_dug_max is not none else -50 }}"
+
+          # Laveste temperatur der holder fugten under mål
+          basis_sp: >-
+            {%- if not sensor_ok -%}{{ fallback }}
+            {%- else -%}
+              {%- set g = log(rh / rh_maal) + 17.62 * t / (243.12 + t) -%}
+              {%- set t_maal = 243.12 * g / (17.62 - g) -%}
+              {%- set sp = [t_maal, dug + dug_margin, front_krav, min_temp] | max -%}
+              {{ (([sp, max_temp] | min) * 2) | round(0, 'ceil') / 2 }}
+            {%- endif -%}
+
+          arbejde: "{{ arb_timer != '' and is_state(arb_timer, 'active') }}"
+          doer_aaben: >-
+            {{ doer != '' and is_state(doer, 'on')
+               and (now() - states[doer].last_changed).total_seconds() >= doer_min * 60 - 10 }}
+
+          hp_min: "{{ state_attr(hp, 'min_temp') | float(16) }}"
+          hp_max: "{{ state_attr(hp, 'max_temp') | float(30) }}"
+          hp_kan_dry: "{{ 'dry' in (state_attr(hp, 'hvac_modes') or []) }}"
+          hp_sp: >-
+            {%- set sp = komfort if arbejde else basis_sp + hp_tillaeg -%}
+            {{ (([[sp, hp_min] | max, hp_max] | min) * 2) | round(0, 'ceil') / 2 }}
+          # Varmepumpen bruges også selvom den må køre lidt for varmt (op til hp_overvarme),
+          # fordi den er ca. 3x billigere pr. kWh varme end gulvvarmen.
+          hp_tilstand: >-
+            {%- if states(hp) in ['cool', 'fan_only', 'auto', 'heat_cool'] -%}manuel
+            {%- elif doer_aaben -%}off
+            {%- elif arbejde -%}heat
+            {%- elif sommer_affugt and hp_kan_dry and sensor_ok and t >= 18
+                  and (rh > rh_maal + 5 or (is_state(hp, 'dry') and rh > rh_maal)) -%}dry
+            {%- elif basis_sp >= hp_min - hp_overvarme and (not sensor_ok
+                  or t < hp_sp + (4 if is_state(hp, 'heat') else 2)) -%}heat
+            {%- else -%}off
+            {%- endif -%}
+
+          gulv_sp: >-
+            {%- set gmin = state_attr(gulv, 'min_temp') | float(5) -%}
+            {%- set gmax = state_attr(gulv, 'max_temp') | float(35) -%}
+            {%- if arbejde -%}
+              {%- set sp = komfort - gulv_offset -%}
+            {%- elif hp_tilstand in ['heat', 'dry'] or doer_aaben -%}
+              {%- set sp = basis_sp if (gulv_lagring and prisklasse == 'billig') else basis_sp - gulv_offset -%}
+            {%- else -%}
+              {%- set sp = basis_sp -%}
+            {%- endif -%}
+            {{ (([[sp, gmin] | max, gmax] | min) * 2) | round(0, 'ceil') / 2 }}
+
+      # Gulvvarme
+      - if:
+          - condition: template
+            value_template: "{{ (state_attr(gulv, 'temperature') | float(-1)) != gulv_sp }}"
+        then:
+          - action: climate.set_temperature
+            target:
+              entity_id: "{{ gulv }}"
+            data:
+              temperature: "{{ gulv_sp }}"
+
+      # Varmepumpe
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: "{{ hp_tilstand == 'off' and not is_state(hp, 'off') }}"
+            sequence:
+              - action: climate.set_hvac_mode
+                target:
+                  entity_id: "{{ hp }}"
+                data:
+                  hvac_mode: "off"
+          - conditions:
+              - condition: template
+                value_template: "{{ hp_tilstand == 'dry' and not is_state(hp, 'dry') }}"
+            sequence:
+              - action: climate.set_hvac_mode
+                target:
+                  entity_id: "{{ hp }}"
+                data:
+                  hvac_mode: dry
+          - conditions:
+              - condition: template
+                value_template: >-
+                  {{ hp_tilstand == 'heat' and (not is_state(hp, 'heat')
+                     or (state_attr(hp, 'temperature') | float(-1)) != hp_sp) }}
+            sequence:
+              - action: climate.set_temperature
+                target:
+                  entity_id: "{{ hp }}"
+                data:
+                  temperature: "{{ hp_sp }}"
+                  hvac_mode: heat
