@@ -263,10 +263,29 @@ blueprint:
             number: {min: 0, max: 4, step: 0.5, unit_of_measurement: "°C", mode: slider}
         sommer_affugt:
           name: Affugt med varmepumpen om sommeren
-          description: Bruger varmepumpens affugtnings-tilstand (dry) når det er varmt og fugtigt.
+          description: >
+            Bruger varmepumpens affugtnings-tilstand (dry) når det er varmt og fugtigt.
+            Starter når fugten er 5 %-point over målet – ved overskudsstrøm allerede
+            ved målet. Gulvvarmen sænkes til min. temperatur imens.
           default: true
           selector:
             boolean: {}
+        dry_min_temp:
+          name: Affugt kun ved rumtemperatur over
+          description: >
+            Mange varmepumper køler/affugter kun godt ved 18 °C eller mere indendørs
+            (se driftsområdet i manualen).
+          default: 18
+          selector:
+            number: {min: 12, max: 24, step: 0.5, unit_of_measurement: "°C", mode: slider}
+        dry_min_dug:
+          name: Affugt kun ved dugpunkt over
+          description: >
+            Under dette dugpunkt fjerner dry-mode næsten intet vand, og indedelen kan
+            ise til. Om vinteren er opvarmning den bedste affugtning.
+          default: 10
+          selector:
+            number: {min: 5, max: 16, step: 0.5, unit_of_measurement: "°C", mode: slider}
 
     arbejde:
       name: Arbejdstilstand
@@ -438,6 +457,8 @@ variables:
   hp_tillaeg: !input hp_tillaeg
   hp_overvarme: !input hp_overvarme
   sommer_affugt: !input sommer_affugt
+  dry_min_dug: !input dry_min_dug
+  dry_min_temp: !input dry_min_temp
   front_timer: !input front_timer
   front_margin: !input front_margin
   doer_min: !input doer_minutter
@@ -577,8 +598,14 @@ actions:
             {%- if states(hp) in ['cool', 'fan_only', 'auto', 'heat_cool'] -%}manuel
             {%- elif doer_aaben -%}off
             {%- elif arbejde -%}heat
-            {%- elif sommer_affugt and hp_kan_dry and sensor_ok and t >= 18
-                  and (rh > rh_maal + 5 or (is_state(hp, 'dry') and rh > rh_maal)) -%}dry
+            {#- Affugt: start ved dugpunkt >= dry_min_dug og RH 5 %-point over mål
+                (ved overskud: over mål). Fortsæt til RH er nede på mål (ved overskud 3
+                under) eller dugpunktet er faldet 1 °C under grænsen. -#}
+            {%- elif sommer_affugt and hp_kan_dry and sensor_ok and t >= dry_min_temp
+                  and ((is_state(hp, 'dry') and dug >= dry_min_dug - 1
+                        and rh > rh_maal - (3 if prisklasse == 'overskud' else 0))
+                    or (dug >= dry_min_dug
+                        and rh > rh_maal + (0 if prisklasse == 'overskud' else 5))) -%}dry
             {%- elif (basis_sp >= hp_min - hp_overvarme or prisklasse == 'overskud') and (not sensor_ok
                   or t < hp_sp + (4 if is_state(hp, 'heat') else 2)) -%}heat
             {%- else -%}off
@@ -589,7 +616,10 @@ actions:
             {%- set gmax = state_attr(gulv, 'max_temp') | float(35) -%}
             {%- if arbejde -%}
               {%- set sp = komfort - gulv_offset -%}
-            {%- elif hp_tilstand in ['heat', 'dry'] or doer_aaben -%}
+            {%- elif hp_tilstand == 'dry' -%}
+              {#- Varmepumpen køler mens den affugter – gulvvarmen må ikke modarbejde den -#}
+              {%- set sp = min_temp -%}
+            {%- elif hp_tilstand == 'heat' or doer_aaben -%}
               {%- set lagr = (gulv_lagring and prisklasse == 'billig')
                              or (gulv_overskud and prisklasse == 'overskud') -%}
               {%- set sp = basis_sp if lagr else basis_sp - gulv_offset -%}
