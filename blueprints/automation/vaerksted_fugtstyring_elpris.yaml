@@ -72,6 +72,18 @@ blueprint:
             entity:
               filter:
                 - domain: sensor
+        rh_gennemsnit:
+          name: Gennemsnitsfugt over 24 timer (valgfri)
+          description: >
+            Langsigtet vagt. Lav en Statistik-hjælper på fugtsensoren
+            (karakteristik "Gennemsnit (lineær)", max alder 24 timer). Ligger
+            gennemsnittet over maks. fugt, sænkes alle fugtmål med det, der er for meget.
+            Korte udsving betyder ingenting. Tom = slået fra.
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: sensor
         overskud:
           name: Overskudsstrøm (valgfri)
           description: >
@@ -245,6 +257,24 @@ blueprint:
           default: 0.5
           selector:
             number: {min: 0, max: 6, step: 0.5, unit_of_measurement: "°C", mode: slider}
+        gulv_traeghed:
+          name: Gulvvarmens træghed
+          description: >
+            Hvor mange timer gulvet er om at give varmen fra sig. Kommer der en dyr
+            periode inden for så mange timer, forvarmer gulvvarmen (når den er
+            hovedvarmen, eller når "lagrer varme i billige perioder" er slået til).
+          default: 3
+          selector:
+            number: {min: 1, max: 8, step: 0.5, unit_of_measurement: "timer", mode: slider}
+        gulv_saenk:
+          name: Gulvvarme sænkes højst
+          description: >
+            Gulvvarmens setpunkt hæves med det samme, men sænkes højst så meget pr. time,
+            så den ikke følger hvert kvarters udsving. I dyre perioder, ved affugtning og
+            efter arbejdstilstand sænkes den med det samme.
+          default: 0.5
+          selector:
+            number: {min: 0.5, max: 3, step: 0.5, unit_of_measurement: "°C/time", mode: slider}
         gulv_lagring:
           name: Gulvvarme lagrer varme i billige perioder
           description: >
@@ -451,6 +481,9 @@ variables:
   doer: !input doer
   arb_timer: !input arbejde_timer
   overskud_s: !input overskud
+  rh_snit_s: !input rh_gennemsnit
+  gulv_traeghed: !input gulv_traeghed
+  gulv_saenk: !input gulv_saenk
   gulv_overskud: !input gulv_overskud
   notify_action: !input notify_action
 
@@ -588,9 +621,34 @@ actions:
             {%- endif -%}
             {%- endif -%}
             {{ ns.k }}
+          # Langsigtet vagt: har døgnets gennemsnit ligget over maks. fugt, sænkes alle mål
+          # med det der er for meget (højst 10 %-point).
+          korr: >-
+            {%- set a = (states(rh_snit_s) | float(none)) if rh_snit_s else none -%}
+            {{ ([[a - rh_max, 0] | max, 10] | min) | round(1) if a is not none else 0 }}
+          rh_graense: "{{ rh_max - korr }}"
           rh_maal: >-
             {{ [rh_billig if prisklasse in ['billig', 'overskud']
-                else (rh_dyr if prisklasse == 'dyr' else rh_normal), rh_max] | min }}
+                else (rh_dyr if prisklasse == 'dyr' else rh_normal), rh_max] | min - korr }}
+
+          # Kommer der en dyr periode inden for gulvets træghed? (ikke hvis det allerede er dyrt)
+          dyr_snart: >-
+            {%- set ns = namespace(svar=false) -%}
+            {%- if prisklasse not in ['dyr', 'overskud'] -%}
+              {%- set idag = state_attr(pris_s, 'today') or [] -%}
+              {%- set imorgen = (state_attr(pris_s, 'tomorrow') or []) | select('number') | list -%}
+              {%- set n = idag | count -%}
+              {%- if n > 0 -%}
+                {%- set idx = ((now().hour * 60 + now().minute) * n / 1440) | int -%}
+                {%- set frem = ((idag[idx:] | select('number') | list) + imorgen)[:(fremsyn_timer * n / 24) | int] -%}
+                {%- if frem | count >= 4 and (frem | max) - (frem | min) >= min_spread -%}
+                  {%- set graense = (frem | sort)[((frem | count) * 0.75) | int] -%}
+                  {%- set naeste = ((idag[idx + 1:] | select('number') | list) + imorgen)[:(gulv_traeghed * n / 24) | int] -%}
+                  {%- set ns.svar = naeste | select('ge', graense) | list | count > 0 -%}
+                {%- endif -%}
+              {%- endif -%}
+            {%- endif -%}
+            {{ ns.svar }}
           front_krav: "{{ (ude_dug_max + front_margin) if ude_dug_max is not none else -50 }}"
 
           # Laveste temperatur der holder fugten under mål
@@ -607,11 +665,25 @@ actions:
           sikker_sp: >-
             {%- if not sensor_ok -%}{{ fallback }}
             {%- else -%}
-              {%- set g = log(rh / rh_max) + 17.62 * t / (243.12 + t) -%}
+              {%- set g = log(rh / rh_graense) + 17.62 * t / (243.12 + t) -%}
               {%- set t_max = 243.12 * g / (17.62 - g) -%}
               {%- set sp = [t_max, dug + dug_margin, front_krav, min_temp] | max -%}
               {{ [sp, max_temp] | min }}
             {%- endif -%}
+
+          # Forvarmning: temperatur for "billig"-fugtmålet, som gulvet varmer op til før dyre perioder
+          lager_sp: >-
+            {%- if not sensor_ok -%}{{ fallback }}
+            {%- else -%}
+              {%- set g = log(rh / ([rh_billig, rh_graense] | min)) + 17.62 * t / (243.12 + t) -%}
+              {%- set t_l = 243.12 * g / (17.62 - g) -%}
+              {%- set sp = [t_l, dug + dug_margin, front_krav, min_temp] | max -%}
+              {{ [sp, max_temp] | min }}
+            {%- endif -%}
+
+          # Kører vi på kvarterets første kørsel i timen? (bruges til langsom sænkning)
+          hel_time: >-
+            {{ trigger is defined and trigger.platform == 'time_pattern' and now().minute < 5 }}
 
           arbejde: "{{ arb_timer != '' and is_state(arb_timer, 'active') }}"
           doer_aaben: >-
@@ -672,11 +744,26 @@ actions:
             {%- else -%}
               {%- set sp = basis_sp -%}
             {%- endif -%}
+            {#- Forvarmning før dyr periode – kun når gulvet er hovedvarmen (varmepumpen er
+                ca. 3x billigere, så den forvarmes ikke væk) eller lagring er slået til. -#}
+            {%- if dyr_snart and not arbejde and hp_tilstand != 'dry' and not doer_aaben
+                  and (hp_tilstand in ['off', 'manuel'] or gulv_lagring) -%}
+              {%- set sp = [sp, lager_sp] | max -%}
+            {%- endif -%}
             {%- set ny = (([[sp, gmin] | max, gmax] | min) * 2) | round(0, 'ceil') / 2 -%}
-            {#- Dødzone: hæv straks (fugtsikring), men sænk kun hvis det er mindst 1 °C,
-                så setpunktet ikke vipper 0,5 °C op og ned hvert kvarter. -#}
             {%- set nu = state_attr(gulv, 'temperature') | float(none) -%}
-            {{ nu if (nu is not none and ny < nu and nu - ny < 1) else ny }}
+            {#- Hæv straks (fugtsikring). Sænk:
+                - ikke hvis det er under 1 °C (dødzone mod 0,5 °C-vip hvert kvarter)
+                - med det samme i dyre perioder, ved affugtning og når arbejdstilstand slutter
+                - ellers højst gulv_saenk °C pr. time, fordi gulvet alligevel er langsomt -#}
+            {%- set efter_arbejde = not arbejde and nu is not none
+                  and nu >= komfort - gulv_offset - 0.25 and ny < nu - 2 -%}
+            {%- if nu is none or ny >= nu -%}{{ ny }}
+            {%- elif nu - ny < 1 -%}{{ nu }}
+            {%- elif prisklasse == 'dyr' or hp_tilstand == 'dry' or efter_arbejde -%}{{ ny }}
+            {%- elif hel_time -%}{{ [ny, nu - gulv_saenk] | max }}
+            {%- else -%}{{ nu }}
+            {%- endif -%}
 
       # Gulvvarme
       - if:
