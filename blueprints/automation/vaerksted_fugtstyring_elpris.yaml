@@ -248,8 +248,9 @@ blueprint:
           description: >
             Mange varmepumper kan ikke gå under 16 °C (nogle har en 8/10 °C-funktion).
             Er det nødvendige setpunkt højst så meget under varmepumpens laveste setpunkt,
-            kører varmepumpen alligevel – det er typisk stadig billigere end gulvvarme.
-            Ellers klarer gulvvarmen det alene.
+            tænder automationen varmepumpen når værkstedet er nede på setpunktet + 0,5 °C
+            og slukker den igen ved + 2 °C – det er typisk billigere end gulvvarme.
+            Er det længere under, klarer gulvvarmen det alene.
           default: 4
           selector:
             number: {min: 0, max: 10, step: 0.5, unit_of_measurement: "°C", mode: slider}
@@ -606,8 +607,18 @@ actions:
                         and rh > rh_maal - (3 if prisklasse == 'overskud' else 0))
                     or (dug >= dry_min_dug
                         and rh > rh_maal + (0 if prisklasse == 'overskud' else 5))) -%}dry
-            {%- elif (basis_sp >= hp_min - hp_overvarme or prisklasse == 'overskud') and (not sensor_ok
-                  or t < hp_sp + (4 if is_state(hp, 'heat') else 2)) -%}heat
+            {#- Kan varmepumpen selv holde setpunktet (eller er der overskud), styrer den selv. -#}
+            {%- elif (basis_sp + hp_tillaeg >= hp_min or prisklasse == 'overskud')
+                  and (not sensor_ok or t < hp_sp + (4 if is_state(hp, 'heat') else 2)) -%}heat
+            {#- Er setpunktet under varmepumpens minimum, tænder/slukker automationen den:
+                tænd når værkstedet er nede på basis + 0,5 °C, sluk ved basis + 2 °C
+                (eller varmepumpens setpunkt). Ellers "standby": slukket, gulvvarme som backup. -#}
+            {%- elif basis_sp >= hp_min - hp_overvarme -%}
+              {%- if not sensor_ok -%}heat
+              {%- elif is_state(hp, 'heat') and t < [hp_sp, basis_sp + 2] | min -%}heat
+              {%- elif t <= basis_sp + 0.5 -%}heat
+              {%- else -%}standby
+              {%- endif -%}
             {%- else -%}off
             {%- endif -%}
 
@@ -619,7 +630,7 @@ actions:
             {%- elif hp_tilstand == 'dry' -%}
               {#- Varmepumpen køler mens den affugter – gulvvarmen må ikke modarbejde den -#}
               {%- set sp = min_temp -%}
-            {%- elif hp_tilstand == 'heat' or doer_aaben -%}
+            {%- elif hp_tilstand in ['heat', 'standby'] or doer_aaben -%}
               {%- set lagr = (gulv_lagring and prisklasse == 'billig')
                              or (gulv_overskud and prisklasse == 'overskud') -%}
               {%- set sp = basis_sp if lagr else basis_sp - gulv_offset -%}
@@ -643,7 +654,7 @@ actions:
       - choose:
           - conditions:
               - condition: template
-                value_template: "{{ hp_tilstand == 'off' and not is_state(hp, 'off') }}"
+                value_template: "{{ hp_tilstand in ['off', 'standby'] and not is_state(hp, 'off') }}"
             sequence:
               - action: climate.set_hvac_mode
                 target:
