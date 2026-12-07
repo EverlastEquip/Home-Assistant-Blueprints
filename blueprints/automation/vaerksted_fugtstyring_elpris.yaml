@@ -592,7 +592,10 @@ actions:
           hp_kan_dry: "{{ 'dry' in (state_attr(hp, 'hvac_modes') or []) }}"
           hp_sp: >-
             {%- set sp = komfort if arbejde else basis_sp + hp_tillaeg -%}
-            {{ (([[sp, hp_min] | max, hp_max] | min) * 2) | round(0, 'ceil') / 2 }}
+            {%- set ny = (([[sp, hp_min] | max, hp_max] | min) * 2) | round(0, 'ceil') / 2 -%}
+            {#- Samme dødzone som gulvvarmen, men kun mens varmepumpen kører i varme -#}
+            {%- set nu = state_attr(hp, 'temperature') | float(none) if is_state(hp, 'heat') else none -%}
+            {{ nu if (nu is not none and ny < nu and nu - ny < 1) else ny }}
           # Varmepumpen bruges også selvom den må køre lidt for varmt (op til hp_overvarme),
           # fordi den er ca. 3x billigere pr. kWh varme end gulvvarmen.
           hp_tilstand: >-
@@ -637,7 +640,11 @@ actions:
             {%- else -%}
               {%- set sp = basis_sp -%}
             {%- endif -%}
-            {{ (([[sp, gmin] | max, gmax] | min) * 2) | round(0, 'ceil') / 2 }}
+            {%- set ny = (([[sp, gmin] | max, gmax] | min) * 2) | round(0, 'ceil') / 2 -%}
+            {#- Dødzone: hæv straks (fugtsikring), men sænk kun hvis det er mindst 1 °C,
+                så setpunktet ikke vipper 0,5 °C op og ned hvert kvarter. -#}
+            {%- set nu = state_attr(gulv, 'temperature') | float(none) -%}
+            {{ nu if (nu is not none and ny < nu and nu - ny < 1) else ny }}
 
       # Gulvvarme
       - if:
