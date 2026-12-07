@@ -15,6 +15,10 @@ blueprint:
     blandt de dyreste, tillades lidt mere fugt kortvarigt.
 
 
+    **Overskudsstrøm:** Er der solcelleoverskud (fx fuldt batteri eller Predbat
+    iBoost), regnes strømmen som billig, og der lagres varme i værkstedet.
+
+
     **Vejrudsigt:** Kommer der mild, fugtig luft, forvarmes værkstedet i god tid,
     så værktøjet ikke "sveder".
 
@@ -68,6 +72,17 @@ blueprint:
             entity:
               filter:
                 - domain: sensor
+        overskud:
+          name: Overskudsstrøm (valgfri)
+          description: >
+            En binary_sensor der er tændt når der er solcelleoverskud, fx
+            binary_sensor.predbat_iboost_active eller en template som
+            "batteri ≥ 95 % og intet køb fra nettet". Tom = slået fra.
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: binary_sensor
         vejr:
           name: Vejr (valgfri)
           description: Bruges til at forvarme før mild, fugtig luft. Tom = slået fra.
@@ -220,6 +235,14 @@ blueprint:
           default: false
           selector:
             boolean: {}
+        gulv_overskud:
+          name: Gulvvarme lagrer varme ved overskudsstrøm
+          description: >
+            Når der er overskudsstrøm, hæves gulvvarmen til fuldt setpunkt, så betonen
+            lagrer varme. Overskud er så billigt, at det også kan betale sig med gulvvarme.
+          default: true
+          selector:
+            boolean: {}
         hp_overvarme:
           name: Varmepumpen må overvarme med
           description: >
@@ -308,6 +331,7 @@ trigger_variables:
   tv_hp: !input varmepumpe
   tv_doer: !input doer
   tv_timer: !input arbejde_timer
+  tv_overskud: !input overskud
 
 triggers:
   # --- Regulering ---
@@ -330,6 +354,14 @@ triggers:
     id: styr
   - trigger: template
     value_template: "{{ tv_doer != '' and is_state(tv_doer, 'off') }}"
+    id: styr
+  - trigger: template
+    value_template: "{{ tv_overskud != '' and is_state(tv_overskud, 'on') }}"
+    for:
+      minutes: 2
+    id: styr
+  - trigger: template
+    value_template: "{{ tv_overskud != '' and is_state(tv_overskud, 'off') }}"
     id: styr
   # --- Alarmer ---
   - trigger: numeric_state
@@ -380,6 +412,8 @@ variables:
   vejr: !input vejr
   doer: !input doer
   arb_timer: !input arbejde_timer
+  overskud_s: !input overskud
+  gulv_overskud: !input gulv_overskud
   notify_action: !input notify_action
 
   min_temp_v: !input min_temp
@@ -486,8 +520,12 @@ actions:
             {%- else -%}{{ none }}{%- endif -%}
 
           # Elpris med fremsyn: er prisen nu billig/dyr i forhold til de kommende timer?
+          # Overskudsstrøm (solceller/fuldt batteri) vinder over nettoprisen.
           prisklasse: >-
             {%- set ns = namespace(k='normal') -%}
+            {%- if overskud_s != '' and is_state(overskud_s, 'on') -%}
+              {%- set ns.k = 'overskud' -%}
+            {%- else -%}
             {%- set idag = state_attr(pris_s, 'today') or [] -%}
             {%- set imorgen = (state_attr(pris_s, 'tomorrow') or []) | select('number') | list -%}
             {%- set nu = states(pris_s) | float(none) -%}
@@ -505,9 +543,11 @@ actions:
                 {%- endif -%}
               {%- endif -%}
             {%- endif -%}
+            {%- endif -%}
             {{ ns.k }}
           rh_maal: >-
-            {{ rh_billig if prisklasse == 'billig' else (rh_dyr if prisklasse == 'dyr' else rh_normal) }}
+            {{ rh_billig if prisklasse in ['billig', 'overskud']
+               else (rh_dyr if prisklasse == 'dyr' else rh_normal) }}
           front_krav: "{{ (ude_dug_max + front_margin) if ude_dug_max is not none else -50 }}"
 
           # Laveste temperatur der holder fugten under mål
@@ -539,7 +579,7 @@ actions:
             {%- elif arbejde -%}heat
             {%- elif sommer_affugt and hp_kan_dry and sensor_ok and t >= 18
                   and (rh > rh_maal + 5 or (is_state(hp, 'dry') and rh > rh_maal)) -%}dry
-            {%- elif basis_sp >= hp_min - hp_overvarme and (not sensor_ok
+            {%- elif (basis_sp >= hp_min - hp_overvarme or prisklasse == 'overskud') and (not sensor_ok
                   or t < hp_sp + (4 if is_state(hp, 'heat') else 2)) -%}heat
             {%- else -%}off
             {%- endif -%}
@@ -550,7 +590,9 @@ actions:
             {%- if arbejde -%}
               {%- set sp = komfort - gulv_offset -%}
             {%- elif hp_tilstand in ['heat', 'dry'] or doer_aaben -%}
-              {%- set sp = basis_sp if (gulv_lagring and prisklasse == 'billig') else basis_sp - gulv_offset -%}
+              {%- set lagr = (gulv_lagring and prisklasse == 'billig')
+                             or (gulv_overskud and prisklasse == 'overskud') -%}
+              {%- set sp = basis_sp if lagr else basis_sp - gulv_offset -%}
             {%- else -%}
               {%- set sp = basis_sp -%}
             {%- endif -%}
