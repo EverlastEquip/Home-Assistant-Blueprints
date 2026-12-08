@@ -249,11 +249,11 @@ blueprint:
       collapsed: true
       input:
         gulv_offset:
-          name: Gulvvarme under varmepumpe
+          name: Gulvvarme under komfort i arbejdstilstand
           description: >
-            Gulvvarmen står mindst så meget lavere end varmepumpens setpunkt, så varmepumpen
-            (den billigste varme) altid kommer først. Gulvvarmen går dog aldrig under den
-            temperatur, der holder maks. fugt.
+            I arbejdstilstand står gulvvarmen så meget under komforttemperaturen, så
+            varmepumpen gør det meste. Uden for arbejdstilstand er gulvvarmen backup og
+            holder den temperatur, der giver maks. fugt.
           default: 0.5
           selector:
             number: {min: 0, max: 6, step: 0.5, unit_of_measurement: "°C", mode: slider}
@@ -717,12 +717,23 @@ actions:
             {%- elif (basis_sp + hp_tillaeg >= hp_min or prisklasse == 'overskud')
                   and (not sensor_ok or t < hp_sp + (4 if is_state(hp, 'heat') else 2)) -%}heat
             {#- Er setpunktet under varmepumpens minimum, tænder/slukker automationen den:
-                tænd når værkstedet er nede på basis + 0,5 °C, sluk ved basis + 2 °C
-                (eller varmepumpens setpunkt). Ellers "standby": slukket, gulvvarme som backup. -#}
+                - tænd når værkstedet er nede på basis + 0,5 °C (og den har været slukket i 30 min)
+                - sluk når den har kørt i 30 min og enten er færdig (hvac_action ikke længere
+                  'heating') eller værkstedet er nået sluk-temperaturen. Sluk-temperaturen
+                  ligger mindst 1 °C over tænd og under varmepumpens setpunkt, fordi dens egen
+                  føler sidder højt og måler for varmt – ellers nås den aldrig.
+                Ellers "standby": slukket, gulvvarme som backup. -#}
             {%- elif basis_sp >= hp_min - hp_overvarme -%}
+              {%- set tid = (now() - states[hp].last_changed).total_seconds() -%}
+              {%- set sluk_temp = [basis_sp + 1, [basis_sp + 2, hp_sp - 0.5] | min] | max -%}
+              {%- set aktion = state_attr(hp, 'hvac_action') -%}
+              {%- set arbejder = aktion in ['heating', 'preheating', 'defrosting', none] -%}
               {%- if not sensor_ok -%}heat
-              {%- elif is_state(hp, 'heat') and t < [hp_sp, basis_sp + 2] | min -%}heat
-              {%- elif t <= basis_sp + 0.5 -%}heat
+              {%- elif is_state(hp, 'heat') -%}
+                {%- if tid < 1800 or (arbejder and t < sluk_temp) -%}heat
+                {%- else -%}standby
+                {%- endif -%}
+              {%- elif t <= basis_sp + 0.5 and tid >= 1800 -%}heat
               {%- else -%}standby
               {%- endif -%}
             {%- else -%}off
@@ -739,8 +750,10 @@ actions:
             {%- elif hp_tilstand in ['heat', 'standby'] or doer_aaben -%}
               {%- set lagr = (gulv_lagring and prisklasse == 'billig')
                              or (gulv_overskud and prisklasse == 'overskud') -%}
-              {#- Backup: under varmepumpen, men aldrig under det der holder maks. fugt -#}
-              {%- set sp = basis_sp if lagr else [basis_sp - gulv_offset, sikker_sp] | max -%}
+              {#- Backup: holder maks. fugt og følger IKKE prisklassen. Lagring i billige
+                  perioder klarer varmepumpen (ca. 3x billigere pr. kWh varme), medmindre
+                  gulv-lagring/overskud er slået til. -#}
+              {%- set sp = basis_sp if lagr else sikker_sp -%}
             {%- else -%}
               {%- set sp = basis_sp -%}
             {%- endif -%}
